@@ -512,6 +512,7 @@ func TestNotifyQuiet(t *testing.T) {
 
 				var p store.Project
 				var runID int64
+				var err error
 				switch kind {
 				case store.KindPlan:
 					p = newProject("shutdown-plan", "plan_hang")
@@ -521,16 +522,16 @@ func TestNotifyQuiet(t *testing.T) {
 					runID, err = runner.StartDrift(ctx, p, aliceID)
 				case store.KindApply:
 					p = newProject("shutdown-apply", "apply_hang")
-					planID, err := runner.StartPlan(ctx, p, aliceID, nil)
-					if err != nil {
-						t.Fatal(err)
+					planID, perr := runner.StartPlan(ctx, p, aliceID, nil)
+					if perr != nil {
+						t.Fatal(perr)
 					}
 					runner.Wait()
 					takeWebhooks() // discard the plan waiting notification
 					mailer.take()
-					plan, err := st.Run(ctx, planID)
-					if err != nil {
-						t.Fatal(err)
+					plan, perr := st.Run(ctx, planID)
+					if perr != nil {
+						t.Fatal(perr)
 					}
 					runID, err = runner.StartApply(ctx, plan, p, aliceID)
 				}
