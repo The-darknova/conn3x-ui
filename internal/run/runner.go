@@ -97,7 +97,8 @@ func (r *Runner) ReportFile(runID int64) string {
 
 // StartPlan queues a plan of p with vars, values for variables in
 // p.PlanVars by name, and returns the run's ID at once. A var PlanVarEnv
-// refuses is an error and starts nothing.
+// refuses is an error and starts nothing. When the plan finishes with
+// changes or fails, p's webhook and email hear about it.
 func (r *Runner) StartPlan(ctx context.Context, p store.Project, userID int64, vars map[string]string) (int64, error) {
 	env, err := PlanVarEnv(p, vars)
 	if err != nil {
@@ -109,13 +110,15 @@ func (r *Runner) StartPlan(ctx context.Context, p store.Project, userID int64, v
 	}
 	r.wg.Go(func() {
 		r.run(id, p, func(ctx context.Context, env []string) error { return r.doPlan(ctx, id, p, env, nil) })
+		r.notifyPlan(id, p)
 	})
 	return id, nil
 }
 
 // StartApply queues an apply of plan, approved by userID, and returns the
 // run's ID at once. The plan must still be the project's newest and not
-// yet applied, or the error is store.ErrNotApplicable.
+// yet applied, or the error is store.ErrNotApplicable. When the apply
+// fails, p's webhook and email hear about it.
 func (r *Runner) StartApply(ctx context.Context, plan store.Run, p store.Project, userID int64) (int64, error) {
 	id, err := r.Store.CreateApply(ctx, plan.ID, userID)
 	if err != nil {
@@ -123,6 +126,7 @@ func (r *Runner) StartApply(ctx context.Context, plan store.Run, p store.Project
 	}
 	r.wg.Go(func() {
 		r.run(id, p, func(ctx context.Context, env []string) error { return r.doApply(ctx, id, p, plan, env) })
+		r.notifyApply(id, p)
 	})
 	return id, nil
 }
