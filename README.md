@@ -255,6 +255,8 @@ Add a **drift webhook** to hear about it. When a check finds drift, or fails, th
 
 When a check corrects or converges, the webhook hears twice: once for the drift, and once for what came of it. A plan that waits has `"outcome": "waiting"`, its `run_id` is the plan's, and `text` says why it waits. An apply the schedule made has `"outcome": "corrected"` when it succeeds, or its `status` when it doesn't. A plan that found nothing to change sends nothing more.
 
+Runs a person starts use the same payload when they need someone. A plan that finishes with changes has `"outcome": "waiting"`, its `run_id` is the plan's, and `text` names who started it; a plan with no changes sends nothing, and a plan that fails has `"status": "failed"` and an empty `outcome`. An apply a person approved posts only when it fails, with `"status": "failed"` and an empty `outcome`; a successful apply sends nothing.
+
 The URL must be `http://` or `https://`. Webhook URLs often carry a token, so once saved the page shows only the host, and the log never prints it. Leave the field blank to keep the saved one, or tick **Remove the webhook**.
 
 Rather have an email? Give the project **Drift email** addresses, comma-separated, and they get one every time the webhook would get a POST, whether or not there's a webhook. The subject is the payload's `text`, and the body adds the hosts and the run's link. Start the UI with a mail server for it:

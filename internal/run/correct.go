@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	conn3xexec "github.com/conn3xorg/conn3x-exec"
 	"github.com/conn3xorg/conn3x-ui/internal/store"
@@ -209,23 +208,10 @@ func (r *Runner) correct(driftID int64, p store.Project) {
 
 // notifyScheduled posts what a scheduled plan or apply came to.
 func (r *Runner) notifyScheduled(p store.Project, id int64, status, outcome, text string) {
-	if p.WebhookURL == "" && (p.NotifyEmail == "" || r.Mailer == nil) {
+	if !r.hasNotifier(p) {
 		return
 	}
-	var hosts []string
-	if lines, _, err := r.Store.Events(context.Background(), id); err == nil {
-		for _, h := range Group(lines).Hosts {
-			if h.Name != "" {
-				hosts = append(hosts, h.Name)
-			}
-		}
-	}
-	if hosts == nil {
-		hosts = []string{}
-	}
-	n := Notification{Project: p.Name, RunID: id, Status: status, Outcome: outcome, Link: fmt.Sprintf("/runs/%d", id), Hosts: hosts, Time: time.Now().UTC(), Text: text}
-	r.withURL(&n)
-	r.deliver(p, n)
+	r.sendNotification(p, id, status, outcome, r.eventHosts(context.Background(), id), text)
 }
 
 // upperFirst is s with its first letter a capital.

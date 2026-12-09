@@ -213,8 +213,9 @@ func ValidateWebhookURL(u string) error {
 }
 
 // Notification is the JSON a project's webhook gets when a drift check
-// finds drift or fails. Link is the run's path on the UI. Text is a
-// one-line summary, for chat webhooks that read a text field.
+// finds drift or fails, a scheduled run waits or applies, or a plan or
+// apply a person started needs attention. Link is the run's path on the
+// UI. Text is a one-line summary, for chat webhooks that read a text field.
 type Notification struct {
 	Project string    `json:"project"`
 	RunID   int64     `json:"run_id"`
@@ -230,11 +231,45 @@ type Notification struct {
 
 var webhookClient = &http.Client{Timeout: 10 * time.Second}
 
+func (r *Runner) hasNotifier(p store.Project) bool {
+	return p.WebhookURL != "" || (p.NotifyEmail != "" && r.Mailer != nil)
+}
+
+func runHosts(res Result) []string {
+	var hosts []string
+	for _, h := range res.Hosts {
+		if h.Name != "" {
+			hosts = append(hosts, h.Name)
+		}
+	}
+	if hosts == nil {
+		return []string{}
+	}
+	return hosts
+}
+
+func (r *Runner) eventHosts(ctx context.Context, id int64) []string {
+	lines, _, err := r.Store.Events(ctx, id)
+	if err != nil {
+		return []string{}
+	}
+	return runHosts(Group(lines))
+}
+
+func (r *Runner) sendNotification(p store.Project, id int64, status, outcome string, hosts []string, text string) {
+	if hosts == nil {
+		hosts = []string{}
+	}
+	n := Notification{Project: p.Name, RunID: id, Status: status, Outcome: outcome, Link: fmt.Sprintf("/runs/%d", id), Hosts: hosts, Time: time.Now().UTC(), Text: text}
+	r.withURL(&n)
+	r.deliver(p, n)
+}
+
 // notify posts a finished drift check to p's webhook when it found drift
 // or failed. A webhook that fails is logged, without its URL, and the run
 // stands as it ended.
 func (r *Runner) notify(id int64, p store.Project) {
-	if p.WebhookURL == "" && (p.NotifyEmail == "" || r.Mailer == nil) {
+	if !r.hasNotifier(p) {
 		return
 	}
 	bg := context.Background()
@@ -247,18 +282,72 @@ func (r *Runner) notify(id int64, p store.Project) {
 		r.Log.Printf("run %d: webhook: %v", id, err)
 		return
 	}
-	n := Notification{Project: p.Name, RunID: id, Status: rn.Status, Outcome: rn.Outcome, Link: fmt.Sprintf("/runs/%d", id),
-		Hosts: Group(lines).DriftedHosts(), Time: time.Now().UTC()}
-	if n.Hosts == nil {
-		n.Hosts = []string{}
-	}
+	hosts := Group(lines).DriftedHosts()
+	var text string
 	if rn.Status == store.StatusFailed {
-		n.Text = fmt.Sprintf("Conn3x: the drift check of %s failed (run %d)", p.Name, id)
+		text = fmt.Sprintf("Conn3x: the drift check of %s failed (run %d)", p.Name, id)
 	} else {
-		n.Text = fmt.Sprintf("Conn3x: %s drifted on %s (run %d)", p.Name, strings.Join(n.Hosts, ", "), id)
+		text = fmt.Sprintf("Conn3x: %s drifted on %s (run %d)", p.Name, strings.Join(hosts, ", "), id)
 	}
-	r.withURL(&n)
-	r.deliver(p, n)
+	r.sendNotification(p, id, rn.Status, rn.Outcome, hosts, text)
+}
+
+// notifyPlan posts a finished plan to p's webhook and email when it has
+// changes waiting for approval, or when it failed. A plan with no
+// changes, or one that was cancelled, sends nothing.
+func (r *Runner) notifyPlan(id int64, p store.Project) {
+	if !r.hasNotifier(p) {
+		return
+	}
+	bg := context.Background()
+	rn, err := r.Store.Run(bg, id)
+	if err != nil {
+		return
+	}
+	switch rn.Status {
+	case store.StatusFailed:
+		hosts := r.eventHosts(bg, id)
+		text := fmt.Sprintf("Conn3x: plan of %s failed (run %d)", p.Name, id)
+		if rn.CreatedByName.String != "" {
+			text = fmt.Sprintf("Conn3x: %s's plan of %s failed (run %d)", rn.CreatedByName.String, p.Name, id)
+		}
+		r.sendNotification(p, id, store.StatusFailed, "", hosts, text)
+	case store.StatusSucceeded:
+		lines, _, err := r.Store.Events(bg, id)
+		if err != nil {
+			r.Log.Printf("run %d: webhook: %v", id, err)
+			return
+		}
+		res := Group(lines)
+		if !res.HasChanges() {
+			return
+		}
+		text := fmt.Sprintf("Conn3x: %s has a plan waiting for approval (run %d)", p.Name, id)
+		if rn.CreatedByName.String != "" {
+			text = fmt.Sprintf("Conn3x: %s has a plan by %s waiting for approval (run %d)", p.Name, rn.CreatedByName.String, id)
+		}
+		r.sendNotification(p, id, store.StatusSucceeded, "waiting", runHosts(res), text)
+	}
+}
+
+// notifyApply posts a finished apply to p's webhook and email when it
+// failed. A successful or cancelled apply sends nothing.
+func (r *Runner) notifyApply(id int64, p store.Project) {
+	if !r.hasNotifier(p) {
+		return
+	}
+	bg := context.Background()
+	rn, err := r.Store.Run(bg, id)
+	if err != nil || rn.Status != store.StatusFailed {
+		return
+	}
+	hosts := r.eventHosts(bg, id)
+	who := cmp.Or(rn.ApprovedByName.String, rn.CreatedByName.String)
+	text := fmt.Sprintf("Conn3x: apply to %s failed (run %d)", p.Name, id)
+	if who != "" {
+		text = fmt.Sprintf("Conn3x: %s's apply to %s failed (run %d)", who, p.Name, id)
+	}
+	r.sendNotification(p, id, store.StatusFailed, "", hosts, text)
 }
 
 // deliver sends n to p's webhook and to its email addresses, whichever it
